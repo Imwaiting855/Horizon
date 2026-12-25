@@ -164,4 +164,34 @@
     "time_window_hours": 24
   },
   "digest": {
-    "max_items": 1
+    "max_items": 10,
+    "profile_order": [
+      "tech-news",
+      "tech-blog",
+      "finance-news"
+    ],
+    "category_groups": {},
+    "default_group": "other",
+    "default_group_limit": null
+  },
+  "webhook": {
+    "enabled": true,
+    "url_env": "HORIZON_WEBHOOK_URL",
+    "delivery": "summary",
+    "overview_position": "first",
+    "platform": "generic",
+    "layout": "markdown",
+    "fallback_layout": "markdown",
+    "languages": [
+      "zh"
+    ],
+    "request_body": {
+      "msgtype": "markdown",
+      "markdown": {
+        "title": "Horizon #{date} 每日简报",
+        "text": "Horizon 日报 (#{date})\n\n精选资讯: #{important_items}/#{all_items}\n\n#{summary}"
+      }
+    },
+    "headers": ""
+  }
+}
