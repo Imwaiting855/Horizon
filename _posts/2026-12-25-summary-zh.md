@@ -8,11 +8,19 @@ lang: zh
 {% raw %}
 ### 🤖 科技新闻
 
-**【1】谷歌在 Debian anacron 软件包中发现 root 权限后门**
+**【1】Anacron 软件中发现上游代码投毒后门**
 
-谷歌安全团队在审计 Debian 软件包时发现 anacron 存在后门，影响 2.3-46 至 2.3-53 版本，攻击者可借此以 root 权限运行 4 KB 的特定载荷。该后门自 2025 年 12 月起藏于错误修复代码中，具体载荷内容尚不明确但推测用于加载更多代码。谷歌已在本地验证了该后门并于 12 月 23 日向 Debian 进行了通报。[查看原文](https://www.openwall.com/lists/oss-security/2026/12/24/12)
+安全研究员报告称，Linux 定时任务工具 anacron 的上游版本自 2025 年 12 月起被植入了后门。受影响的版本范围为 2.3-46 至 2.3-53。Ubuntu 26.10 和 Kali Linux 等发行版打包并分发了包含该后门的版本。[查看原文](https://www.openwall.com/lists/oss-security/2026/12/24/12)
 
-**【2】ZeroTier 系统遭未授权访问，建议用户重建网络**
+**【2】微软计划将原生 NVMe 驱动引入 Windows 11**
 
-ZeroTier 于 2026 年 12 月 21 日发现系统遭到未授权访问，初步认定访问发生于 12 月 18 日至 22 日之间。此次事件涉及内部网络、数据库、有限的账单数据以及潜在的代码仓库影响。由于攻击者可能接触过托管控制器密钥，公司建议用户新建网络并迁移设备、重置多因素认证并留意账户异常。[查看原文](https://status.zerotier.com/posts/details/PEAUZTB)
+微软计划将原生 NVMe 驱动引入消费版 Windows 11。该驱动在读写时可跳过 SCSI 命令转换，在配备四块企业级 SSD 的服务器 4 KB 读取测试中，每秒读取次数从约 1000 万提升至 1340 万，增幅约 34%。微软此前于 8 月表示目标在年内推出预览版，据 Windows Latest 了解，更多预览版可能于 2027 年 1 月或 2 月支持。[查看原文](https://www.windowslatest.com/2026/12/24/windows-11-to-get-a-free-ssd-speed-boost-with-a-native-nvme-driver-that-made-reads-34-faster-in-microsofts-windows-server-tests/)
+
+---
+
+### 💼 财经新闻
+
+**【3】追觅科技搁置上市并缩减规模**
+
+据路透社报道，由于地方国资 funding 审批收紧与扩张受阻，追觅科技已搁置其原定于 2027 年进行的赴港首次公开募股（IPO）计划，员工人数在四个月内锐减约 1 万人至 1.3 万人，并转向京东寻求纾困。[查看原文](https://www.reuters.com/business/retail-consumer/how-chinas-dreame-went-2-billion-state-pledges-bailout-2026-12-24)
 {% endraw %}
