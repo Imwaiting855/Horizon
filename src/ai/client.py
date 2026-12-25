@@ -629,15 +629,7 @@ def _create_single_client(config: AIConfig) -> AIClient:
 
 
 class ChainedAIClient(AIClient):
-    """Chain multiple AI clients with automatic fallback.
-
-    When a provider fails with a retryable error (rate limit, auth, billing
-    or quota, server error, or empty response), automatically falls back to
-    the next provider in the chain.
-
-    Clients are created lazily so that missing API keys for downstream
-    providers do not block startup when the primary provider works.
-    """
+    """Chain multiple AI clients with automatic fallback and cooldown."""
 
     def __init__(
         self,
@@ -648,7 +640,7 @@ class ChainedAIClient(AIClient):
         self.configs = configs
         self._client_factory = client_factory or _create_single_client
         self._client_cache: Dict[int, AIClient] = {}
-        # Allow tests to inject pre-built clients directly
+        self._cooldown_until: Dict[int, float] = {}
         if clients is not None:
             for idx, client in enumerate(clients):
                 self._client_cache[idx] = client
@@ -665,25 +657,38 @@ class ChainedAIClient(AIClient):
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
     ) -> str:
+        import asyncio
+        import time
+
+        now = time.monotonic()
         last_error: Optional[Exception] = None
         for i in range(len(self.configs)):
+            if self._cooldown_until.get(i, 0.0) > now:
+                continue
             try:
                 client = self._get_client(i)
-                result = await client.complete(system, user, temperature, max_tokens)
+                result = await asyncio.wait_for(
+                    client.complete(system, user, temperature, max_tokens),
+                    timeout=35.0,
+                )
                 if not result or not result.strip():
                     raise ValueError("Empty response from provider")
                 return result
             except Exception as exc:
-                if not self._should_fallback(exc):
+                if not isinstance(exc, asyncio.TimeoutError) and not self._should_fallback(exc):
                     raise
                 last_error = exc
+                msg = str(exc).lower()
+                if "perday" in msg or "per_day" in msg or "daily" in msg:
+                    self._cooldown_until[i] = float("inf")
+                else:
+                    self._cooldown_until[i] = time.monotonic() + 65.0
                 if i < len(self.configs) - 1:
                     logger.warning(
-                        "Provider %s failed (%s), falling back to %s...",
-                        self.configs[i].provider.value, exc, self.configs[i + 1].provider.value,
+                        "Model %s failed (%s), cooling down and falling back to %s...",
+                        self.configs[i].model, exc, self.configs[i + 1].model,
                     )
         raise RuntimeError(f"All providers failed. Last error: {last_error}")
-
     @staticmethod
     def _should_fallback(exc: Exception) -> bool:
         """Determine if an error warrants fallback to the next provider."""
