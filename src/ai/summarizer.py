@@ -2,13 +2,11 @@
 
 import html
 import re
-import unicodedata
 from dataclasses import dataclass
 from typing import Dict, List, Optional
+from urllib.parse import quote, urlsplit
 
-from .localization import LABELS, get_labels, normalize_language  # noqa: F401  (LABELS re-exported)
-from .markdown_utils import MARKDOWN_BACKSLASH_RE
-from ..common.links import encode_digest_url, http_link
+from .localization import LABELS, get_labels, normalize_language  # noqa: F401
 from ..models import ContentItem
 
 
@@ -16,50 +14,32 @@ _CJK = r"[\u4e00-\u9fff\u3400-\u4dbf]"
 _ASCII = r"[A-Za-z0-9]"
 _MARKDOWN_SPECIAL = re.compile(r"([\\`*_{}\[\]()<>#!|])")
 _MARKDOWN_BLOCK_START = re.compile(r"(?m)^( {0,3})(>|[-+] )")
-# A backslash before a digit is not an escape, so escape the dot instead.
 _MARKDOWN_ORDERED_START = re.compile(r"(?m)^( {0,3}\d+)(\. )")
-# What could end a code span or read as a link or HTML, and controls (other than whitespace)
-# or invisible marks that would reorder, spoof or blank a tag. The joiners U+200C/U+200D stay:
-# Persian words and emoji need them.
-_INVISIBLE_MARKS = (
-    "\u00ad\u061c\u200b\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2060\u2066\u2067\u2068\u2069\ufeff"
-)
-_CODE_SPAN_UNSAFE = str.maketrans({
-    "`": None, "[": None, "]": None, "<": "‹", ">": "›",
-    **dict.fromkeys(_INVISIBLE_MARKS),
-    **dict.fromkeys(c for c in map(chr, range(0xA0)) if unicodedata.category(c) == "Cc" and not c.isspace()),
-})
+_URL_SAFE_CHARS = ":/?#[]@!$&'*,;=~%+"
 
 
 def _escape_markdown(value: object) -> str:
     """Render untrusted text literally while retaining its readable content."""
-    # Leave quotes alone: this text never goes into an HTML attribute, and
-    # escaping "#" below would turn "&#x27;" into a visible "&\#x27;".
     escaped = html.escape(str(value), quote=False)
     escaped = _MARKDOWN_SPECIAL.sub(r"\\\1", escaped)
     escaped = _MARKDOWN_BLOCK_START.sub(r"\1\\\2", escaped)
     return _MARKDOWN_ORDERED_START.sub(r"\1\\\2", escaped)
 
 
-def _code_span(value: object) -> str:
-    """Text for a Markdown code span, where backslashes and entities would show literally.
-
-    Decode the ones a model wrote, and drop what could end the span or read as a link or
-    HTML, until nothing changes: the email renderer decodes code spans again, and a stable
-    tag reads the same there as on GitHub Pages.
-    """
-    text = str(value)
-    while True:
-        cleaned = html.unescape(MARKDOWN_BACKSLASH_RE.sub(r"\1", text)).translate(_CODE_SPAN_UNSAFE)
-        if cleaned == text:
-            return " ".join(text.split())
-        text = cleaned
-
-
 def _safe_url(value: object) -> Optional[str]:
     """Return an HTML/Markdown-safe HTTP(S) URL, or None for unsafe URLs."""
-    raw = http_link(value)
-    return html.escape(encode_digest_url(raw), quote=True) if raw else None
+    raw = str(value).strip()
+    if not raw or any(ord(char) < 32 or ord(char) == 127 for char in raw):
+        return None
+    try:
+        parsed = urlsplit(raw)
+        if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+            return None
+        parsed.port
+    except (TypeError, ValueError):
+        return None
+    encoded = quote(raw, safe=_URL_SAFE_CHARS)
+    return html.escape(encoded, quote=True)
 
 
 def _pangu(text: str) -> str:
@@ -94,7 +74,15 @@ class DailySummaryView:
 
 
 class DailySummarizer:
-    """Generates daily Markdown summaries from pre-analyzed content items."""
+    """Generates clean, DingTalk-friendly daily Markdown summaries."""
+
+    _GROUP_ICONS = {
+        "tech-news": "🤖",
+        "tech-blog": "📝",
+        "finance-news": "💼",
+        "ai-creator": "✨",
+        "flightsim-news": "✈️",
+    }
 
     def __init__(
         self,
@@ -192,64 +180,34 @@ class DailySummarizer:
         total_fetched: int,
         language: str = "en",
     ) -> str:
-        """Generate daily summary in Markdown format.
-
-        Items are rendered in score-descending order (already sorted by orchestrator).
-
-        Args:
-            items: High-scoring content items (already enriched)
-            date: Date string (YYYY-MM-DD)
-            total_fetched: Total number of items fetched before filtering
-            language: Language tag for the localized output
-
-        Returns:
-            str: Markdown formatted summary
-        """
+        """Generate compact DingTalk-friendly daily summary in Markdown."""
         labels = get_labels(language)
 
         if not items:
             return self._generate_empty_summary(date, total_fetched, labels)
 
-        header = (
-            f"# {labels['header']} - {date}\n\n"
-            f"> {labels['selected_items'].format(total=total_fetched, selected=len(items))}\n\n"
-            "---\n\n"
-        )
-
-        toc_sections = []
-        body_sections = []
         view = self.build_view(items, language)
+        sections = []
         for group in view.groups:
             profile_name = _escape_markdown(group.name)
             if language == "zh":
                 profile_name = _pangu(profile_name)
-            toc_entries = [f"**{profile_name}**"]
+            icon = self._GROUP_ICONS.get(group.profile_id, "📌")
+            group_lines = [f"### {icon} {profile_name}"]
             for view_item in group.items:
-                title = _escape_markdown(view_item.title)
-                if language == "zh":
-                    title = _pangu(title)
-                toc_entries.append(
-                    f"{view_item.index}. [{title}](#{view_item.anchor_id}) "
-                    f"\u2b50\ufe0f {view_item.score}/10"
+                group_lines.append(
+                    self._format_item(
+                        view_item.item,
+                        labels,
+                        language,
+                        view_item.global_index,
+                        title_override=view_item.title,
+                        score_override=view_item.score,
+                    ).strip()
                 )
-            toc_sections.append("\n".join(toc_entries))
-            body_sections.append(f"## {profile_name}\n\n")
-            body_sections.extend(
-                self._format_item(
-                    view_item.item,
-                    labels,
-                    language,
-                    view_item.index,
-                    heading_level=3,
-                    anchor_id=view_item.anchor_id,
-                    title_override=view_item.title,
-                    score_override=view_item.score,
-                )
-                for view_item in group.items
-            )
+            sections.append("\n\n".join(group_lines))
 
-        toc = "\n\n".join(toc_sections) + "\n\n---\n\n"
-        return normalize_language(header + toc + "".join(body_sections), language)
+        return normalize_language("\n\n---\n\n".join(sections), language)
 
     def generate_webhook_overview(
         self,
@@ -283,8 +241,7 @@ class DailySummarizer:
                 url = _safe_url(view_item.item.url)
                 title_link = f"[{title}]({url})" if url else title
                 entries.append(
-                    f"{view_item.index}. {title_link} "
-                    f"\u2b50\ufe0f {view_item.score}/10"
+                    f"**【{view_item.global_index}】** {title_link}"
                 )
             sections.append("\n".join(entries))
 
@@ -313,7 +270,7 @@ class DailySummarizer:
                 index,
                 title_override=title,
                 score_override=score,
-            ).rstrip("-\n "),
+            ).strip(),
             language,
         )
 
@@ -329,21 +286,12 @@ class DailySummarizer:
         title_override: Optional[str] = None,
         score_override: float | str | None = None,
     ) -> str:
-        """Format a single ContentItem into Markdown."""
+        """Format a single ContentItem into compact DingTalk-friendly Markdown."""
         artifact = item.processing.artifacts.get(language) if item.processing else None
         analysis = item.processing.analysis if item.processing else None
         _title = title_override or (artifact.title if artifact else item.title)
         title = _escape_markdown(_title)
-        raw_url = str(item.url)
-        url = _safe_url(raw_url)
-        score = (
-            score_override
-            if score_override is not None
-            else analysis.score
-            if analysis and analysis.score is not None
-            else "?"
-        )
-        meta = item.metadata
+        url = _safe_url(item.url)
 
         summary = analysis.summary if not artifact and analysis else ""
         primary_block = (
@@ -351,85 +299,22 @@ class DailySummarizer:
             if artifact
             else None
         )
-
-        summary = _escape_markdown(summary)
-        primary_content = (
-            _escape_markdown(primary_block.content) if primary_block else ""
+        body = (
+            primary_block.content
+            if primary_block and primary_block.content.strip()
+            else summary
         )
+        body = _escape_markdown(body.strip())
 
         if language == "zh":
             title = _pangu(title)
-            summary = _pangu(summary)
-            primary_content = _pangu(primary_content)
+            body = _pangu(body)
 
-        # Source line with parts joined by " · ", link appended at end
-        source_type = item.source_type.value
-        source_parts = [_escape_markdown(source_type)]
-        if meta.get("subreddit"):
-            source_parts.append(_escape_markdown(f"r/{meta['subreddit']}"))
-        if meta.get("feed_name"):
-            source_parts.append(_escape_markdown(meta["feed_name"]))
-        else:
-            source_parts.append(_escape_markdown(item.author or "unknown"))
-        if item.published_at:
-            source_parts.append(labels["published_at"].format(dt=item.published_at))
-        source_line = " \u00b7 ".join(source_parts)  # ·
+        link_label = "查看原文" if language == "zh" else "Read more"
+        link_str = f"[{link_label}]({url})" if url else ""
+        body_line = f"{body}{link_str}" if body else link_str
 
-        discussion_url = meta.get("discussion_url")
-        if discussion_url:
-            safe_discussion_url = _safe_url(discussion_url)
-            if safe_discussion_url and str(discussion_url) != raw_url:
-                source_line += f' · [{labels["discussion"]}]({safe_discussion_url})'
-
-        title_link = f"[{title}]({url})" if url else title
-
-        lines = [
-            f'<a id="{anchor_id or f"item-{index}"}"></a>',
-            f"{'#' * heading_level} {title_link} \u2b50\ufe0f {score}/10",  # ⭐️
-        ]
-        if summary.strip():
-            lines.extend(["", summary])
-        if primary_content.strip():
-            lines.extend(["", primary_content])
-        lines.extend(["", source_line])
-
-        if artifact:
-            for block in artifact.blocks:
-                if block.primary:
-                    continue
-                block_title = _escape_markdown(block.title)
-                block_content = _escape_markdown(block.content)
-                if language == "zh":
-                    block_title = _pangu(block_title)
-                    block_content = _pangu(block_content)
-                lines.extend(["", f"**「{block_title}」** {block_content}"])
-
-        sources = artifact.sources if artifact else []
-        if sources:
-            reference_items = []
-            for source in sources:
-                reference_title = html.escape(source.title, quote=True)
-                reference_url = _safe_url(source.url)
-                if reference_url:
-                    reference_items.append(f'<li><a href="{reference_url}">{reference_title}</a></li>\n')
-                else:
-                    reference_items.append(f"<li>{reference_title}</li>\n")
-            items_html = "".join(reference_items)
-            lines += [
-                "",
-                f'<details><summary>{labels["references"]}</summary>\n<ul>\n{items_html}\n</ul>\n</details>',
-            ]
-
-        tags = [tag for tag in map(_code_span, analysis.tags) if tag] if analysis else []
-        if tags:
-            tags_str = ", ".join([f"`#{tag}`" for tag in tags])
-            lines.append("")
-            lines.append(f"**{labels['tags']}**: {tags_str}")
-
-        lines.append("")
-        lines.append("---")
-
-        return "\n".join(lines) + "\n\n"
+        return f"**【{index}】{title}**\n\n{body_line}\n\n"
 
     def _generate_empty_summary(self, date: str, total_fetched: int, labels: dict) -> str:
         """Generate summary when no high-scoring items were found."""
